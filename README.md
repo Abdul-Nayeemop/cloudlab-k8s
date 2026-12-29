@@ -19,14 +19,21 @@ Namespace: cloudlab
 ├── Deployment  api  (2 replicas, RollingUpdate) ── cloudlabapi:nonroot
 │                     readiness + liveness probes on GET /version
 │                     requests 100m CPU / 128Mi, limits 500m CPU / 256Mi
-└── Service     api  :8080             → spreads traffic across both API pods
+├── Service     api  :8080             → spreads traffic across both API pods
+└── Ingress     api  (class traefik)   → routes "/" to Service api
+
+Namespace: traefik
+└── Traefik ingress controller (Helm chart), listening on the node's port 80
 ```
 
-Request path (tested with `kubectl port-forward svc/api 8080:8080`):
+Request path, with no port-forward:
 
 ```
-localhost:8080 → Service api → API pod → "db" (CoreDNS) → Service db → Postgres pod → PVC pgdata
+localhost:8081 (Windows) → kind node port 80 → Traefik → Ingress rule "/" → Service api → API pod
+                                                              → "db" (CoreDNS) → Service db → Postgres pod → PVC pgdata
 ```
+
+Windows port 80 was already in use on my PC, so `kind-config.yaml` publishes the node's port 80 as 8081.
 
 ## From Docker Compose to Kubernetes
 
@@ -48,6 +55,9 @@ localhost:8080 → Service api → API pod → "db" (CoreDNS) → Service db →
 | `01-postgres.yaml` | PersistentVolumeClaim `pgdata`, Deployment `db` (`strategy: Recreate`, so two Postgres pods never share the disk), Service `db` |
 | `02-api.yaml` | Deployment `api` (2 replicas, `imagePullPolicy: IfNotPresent`, readiness and liveness probes on `/version`, CPU/memory requests and limits, settings from ConfigMap `api-config`), Service `api` |
 | `03-configmap.yaml` | ConfigMap `api-config`: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `ASPNETCORE_ENVIRONMENT` |
+| `04-ingress.yaml` | Ingress `api` (`ingressClassName: traefik`): path `/` (Prefix) → Service `api` port 8080 |
+| `kind-config.yaml` | kind cluster with `extraPortMappings`: node port 80 → Windows 8081, 443 → 8443 |
+| `traefik-values.yaml` | Helm values: Traefik binds `hostPort` 80/443 on the node and is the default IngressClass |
 
 Non-secret settings come from the ConfigMap (`envFrom`) and the password from the Secret. Kubernetes builds the connection string at start-up from those variables, so no password appears in any file:
 
@@ -66,7 +76,7 @@ env:
 ## Run it
 
 ```powershell
-kind create cluster --name cloudlab
+kind create cluster --name cloudlab --config kind-config.yaml
 kind load docker-image cloudlabapi:nonroot --name cloudlab   # image built from the aws-cloud-lab Dockerfile
 
 kubectl apply -f 00-namespace.yaml
@@ -81,7 +91,13 @@ kubectl apply -f 03-configmap.yaml   # before the API, which reads it at start-u
 kubectl apply -f 02-api.yaml
 kubectl get pods -o wide
 
-kubectl port-forward svc/api 8080:8080   # then open http://localhost:8080/api/visits
+# Ingress controller (Traefik) and the Ingress rule
+helm repo add traefik https://traefik.github.io/charts
+helm repo update
+helm install traefik traefik/traefik -n traefik --create-namespace -f traefik-values.yaml
+kubectl apply -f 04-ingress.yaml
+
+curl.exe http://localhost:8081/api/visits
 ```
 
 `postgres:17` is pulled by the node from Docker Hub (`kind load` fails on multi-platform images).
@@ -99,6 +115,7 @@ kubectl port-forward svc/api 8080:8080   # then open http://localhost:8080/api/v
 | **Rollback** | `kubectl rollout undo deployment/api` scaled the previous ReplicaSet back up; `kubectl rollout history` showed the revisions |
 | **Liveness probe** | Pointed the liveness probe at a path that does not exist (`/broken`). The rollout still succeeded (readiness was fine), then each container failed 3 checks and was restarted after about 40 s (`RESTARTS 1`). Re-applying the correct YAML fixed it |
 | **Requests and limits** | `kubectl describe node` showed the CPU/memory reserved by all pods (system pods + API). Raising the API request to 50 CPUs left the new pod `Pending` with `0/1 nodes are available: 1 Insufficient cpu` while the old pods kept serving. A request larger than the limit was rejected by the API server |
+| **Ingress** | Recreated the cluster with port mappings, installed Traefik with Helm and added an Ingress for `/`. `http://localhost:8081/api/visits` returned `{"totalVisits":1,"server":"api-6fcdb46cb7-cw7sq",...}` with no port-forward, and repeated requests were spread across both API pods |
 | **ConfigMap** | Moved DB settings into `api-config`; `/api/visits` still worked with the existing data. Changing a ConfigMap value did not change running pods (`printenv` still showed the old value) until `kubectl rollout restart deployment/api` |
 
 ## What I learned
@@ -110,9 +127,11 @@ kubectl port-forward svc/api 8080:8080   # then open http://localhost:8080/api/v
 - **Readiness vs liveness:** a failing readiness probe only removes the pod from the Service; a failing liveness probe restarts the container. A successful rollout does not prove the liveness probe is correct.
 - **Requests vs limits:** the scheduler places pods using requests (reserved capacity); limits cap usage at run time (CPU is throttled, memory over the limit is `OOMKilled`). On EKS a `Pending` pod with `Insufficient cpu` is what makes Cluster Autoscaler or Karpenter add a node.
 - **ConfigMap vs Secret:** non-secret settings go in a ConfigMap and in Git; secrets stay out of Git. Environment variables are read only at container start, so a ConfigMap change needs a `rollout restart`.
+- **Ingress:** an Ingress resource is only a routing rule; an ingress controller (here Traefik) does the actual proxying. On EKS the AWS Load Balancer Controller turns the same kind of Ingress into an ALB. I used Traefik because the community ingress-nginx controller was retired in March 2026 (no more releases or security fixes); the Ingress API itself is still supported.
 - **Stateful workloads:** for practice Postgres runs as a pod with a PVC; in production I would keep the database in Amazon RDS and run only the stateless API in Kubernetes.
 
 ## Next steps
 
-- Ingress controller instead of port-forward
+- TLS on the Ingress (cert-manager) and host-based rules
+- Try the Gateway API (the newer replacement for Ingress)
 - Deploy the same manifests to Amazon EKS
