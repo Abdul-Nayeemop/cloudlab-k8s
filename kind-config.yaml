@@ -1,0 +1,14 @@
+# kind cluster with the node's ports 80/443 published on Windows as 8081/8443
+# (Windows port 80 is already in use on this PC), so an ingress controller
+# running on the node can be reached at http://localhost:8081
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 80
+        hostPort: 8081
+        protocol: TCP
+      - containerPort: 443
+        hostPort: 8443
+        protocol: TCP

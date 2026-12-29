@@ -1,0 +1,10 @@
+# Helm values for Traefik on kind: listen on the node's ports 80/443
+# (kind-config.yaml publishes those node ports on Windows as 8081/8443)
+ports:
+  web:
+    hostPort: 80
+  websecure:
+    hostPort: 443
+ingressClass:
+  enabled: true
+  isDefaultClass: true
