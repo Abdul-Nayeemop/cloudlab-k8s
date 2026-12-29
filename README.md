@@ -10,12 +10,15 @@ The cluster is a local [kind](https://kind.sigs.k8s.io/) cluster (Kubernetes in 
 Namespace: cloudlab
 │
 ├── Secret      postgres-secret       (DB password, created with kubectl, never stored in Git)
+├── ConfigMap   api-config            (DB host, port, name, user, ASPNETCORE_ENVIRONMENT)
 │
 ├── PVC         pgdata (1Gi)           → PV created by the default StorageClass (local-path in kind, EBS on EKS)
 ├── Deployment  db   (1 replica, Recreate)  ── postgres:17, readiness probe: pg_isready
 ├── Service     db   :5432             → finds the Postgres pod by label app=db
 │
-├── Deployment  api  (2 replicas, RollingUpdate) ── cloudlabapi:nonroot, readiness probe: GET /version
+├── Deployment  api  (2 replicas, RollingUpdate) ── cloudlabapi:nonroot
+│                     readiness + liveness probes on GET /version
+│                     requests 100m CPU / 128Mi, limits 500m CPU / 256Mi
 └── Service     api  :8080             → spreads traffic across both API pods
 ```
 
@@ -43,13 +46,21 @@ localhost:8080 → Service api → API pod → "db" (CoreDNS) → Service db →
 |---|---|
 | `00-namespace.yaml` | Namespace `cloudlab` |
 | `01-postgres.yaml` | PersistentVolumeClaim `pgdata`, Deployment `db` (`strategy: Recreate`, so two Postgres pods never share the disk), Service `db` |
-| `02-api.yaml` | Deployment `api` (2 replicas, `imagePullPolicy: IfNotPresent`, readiness probe on `/version`), Service `api` |
+| `02-api.yaml` | Deployment `api` (2 replicas, `imagePullPolicy: IfNotPresent`, readiness and liveness probes on `/version`, CPU/memory requests and limits, settings from ConfigMap `api-config`), Service `api` |
+| `03-configmap.yaml` | ConfigMap `api-config`: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `ASPNETCORE_ENVIRONMENT` |
 
-The connection string is built from the Secret at start-up using Kubernetes dependent environment variables, so no password appears in any file:
+Non-secret settings come from the ConfigMap (`envFrom`) and the password from the Secret. Kubernetes builds the connection string at start-up from those variables, so no password appears in any file:
 
 ```yaml
-- name: ConnectionStrings__Default
-  value: "Host=db;Port=5432;Database=cloudlab;Username=postgres;Password=$(POSTGRES_PASSWORD);SSL Mode=Disable"
+envFrom:
+  - configMapRef:
+      name: api-config
+env:
+  - name: POSTGRES_PASSWORD
+    valueFrom:
+      secretKeyRef: { name: postgres-secret, key: POSTGRES_PASSWORD }
+  - name: ConnectionStrings__Default
+    value: "Host=$(DB_HOST);Port=$(DB_PORT);Database=$(DB_NAME);Username=$(DB_USER);Password=$(POSTGRES_PASSWORD);SSL Mode=Disable"
 ```
 
 ## Run it
@@ -66,6 +77,7 @@ kubectl create secret generic postgres-secret --from-literal=POSTGRES_PASSWORD=$
 Remove-Variable pw
 
 kubectl apply -f 01-postgres.yaml
+kubectl apply -f 03-configmap.yaml   # before the API, which reads it at start-up
 kubectl apply -f 02-api.yaml
 kubectl get pods -o wide
 
@@ -85,6 +97,9 @@ kubectl port-forward svc/api 8080:8080   # then open http://localhost:8080/api/v
 | **Scaling** | `kubectl scale deployment api --replicas=4` added 2 pods (ready in about 9 s); scaling back to 2 terminated the two newest pods cleanly |
 | **Rolling update** | `kubectl set image deployment/api api=cloudlabapi:1.0` created a new ReplicaSet and replaced pods one at a time with no drop below 2 ready pods |
 | **Rollback** | `kubectl rollout undo deployment/api` scaled the previous ReplicaSet back up; `kubectl rollout history` showed the revisions |
+| **Liveness probe** | Pointed the liveness probe at a path that does not exist (`/broken`). The rollout still succeeded (readiness was fine), then each container failed 3 checks and was restarted after about 40 s (`RESTARTS 1`). Re-applying the correct YAML fixed it |
+| **Requests and limits** | `kubectl describe node` showed the CPU/memory reserved by all pods (system pods + API). Raising the API request to 50 CPUs left the new pod `Pending` with `0/1 nodes are available: 1 Insufficient cpu` while the old pods kept serving. A request larger than the limit was rejected by the API server |
+| **ConfigMap** | Moved DB settings into `api-config`; `/api/visits` still worked with the existing data. Changing a ConfigMap value did not change running pods (`printenv` still showed the old value) until `kubectl rollout restart deployment/api` |
 
 ## What I learned
 
@@ -92,11 +107,12 @@ kubectl port-forward svc/api 8080:8080   # then open http://localhost:8080/api/v
 - **Nodes are not created by Kubernetes.** The scheduler places pods on existing nodes; on EKS the nodes come from a node group (Auto Scaling group), with Cluster Autoscaler or Karpenter adding nodes for pending pods.
 - **Secrets are base64-encoded, not encrypted.** Create them outside Git; on EKS use envelope encryption or AWS Secrets Manager.
 - **Declarative vs imperative:** `kubectl scale`, `set image` and `rollout undo` change the cluster directly and can drift from the YAML. In a team the image tag is changed in Git and applied by CI/CD or GitOps (Argo CD).
+- **Readiness vs liveness:** a failing readiness probe only removes the pod from the Service; a failing liveness probe restarts the container. A successful rollout does not prove the liveness probe is correct.
+- **Requests vs limits:** the scheduler places pods using requests (reserved capacity); limits cap usage at run time (CPU is throttled, memory over the limit is `OOMKilled`). On EKS a `Pending` pod with `Insufficient cpu` is what makes Cluster Autoscaler or Karpenter add a node.
+- **ConfigMap vs Secret:** non-secret settings go in a ConfigMap and in Git; secrets stay out of Git. Environment variables are read only at container start, so a ConfigMap change needs a `rollout restart`.
 - **Stateful workloads:** for practice Postgres runs as a pod with a PVC; in production I would keep the database in Amazon RDS and run only the stateless API in Kubernetes.
 
 ## Next steps
 
-- Liveness probes, resource requests and limits
-- ConfigMap for non-secret settings
 - Ingress controller instead of port-forward
 - Deploy the same manifests to Amazon EKS
