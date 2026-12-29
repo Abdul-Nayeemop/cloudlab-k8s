@@ -27,6 +27,9 @@ spec:
             limits:
               cpu: 500m
               memory: 256Mi
+          envFrom:
+            - configMapRef:
+                name: api-config
           env:
             - name: POSTGRES_PASSWORD
               valueFrom:
@@ -34,7 +37,7 @@ spec:
                   name: postgres-secret
                   key: POSTGRES_PASSWORD
             - name: ConnectionStrings__Default
-              value: "Host=db;Port=5432;Database=cloudlab;Username=postgres;Password=$(POSTGRES_PASSWORD);SSL Mode=Disable"
+              value: "Host=$(DB_HOST);Port=$(DB_PORT);Database=$(DB_NAME);Username=$(DB_USER);Password=$(POSTGRES_PASSWORD);SSL Mode=Disable"
           readinessProbe:
             httpGet:
               path: /version
