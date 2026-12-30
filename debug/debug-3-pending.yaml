@@ -1,0 +1,27 @@
+# Debug lab 3: a pod the scheduler cannot place on any node
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reports
+  namespace: debug-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: reports
+  template:
+    metadata:
+      labels:
+        app: reports
+    spec:
+      nodeSelector:
+        disktype: ssd          # only run on nodes labelled disktype=ssd
+      containers:
+        - name: reports
+          image: busybox:1.36
+          command: ["sh", "-c", "echo Generating reports...; sleep 3600"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+  

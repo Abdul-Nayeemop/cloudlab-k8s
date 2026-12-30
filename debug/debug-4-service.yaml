@@ -1,0 +1,33 @@
+# Debug lab 4: a Service that sends traffic to nobody
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop
+  namespace: debug-lab
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: shop
+  template:
+    metadata:
+      labels:
+        app: shop
+    spec:
+      containers:
+        - name: shop
+          image: nginx:1.27-alpine
+          ports:
+            - containerPort: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+  namespace: debug-lab
+spec:
+  selector:
+    app: shop        # typo: the pods are labelled app=shop
+  ports:
+    - port: 80
+      targetPort: 80

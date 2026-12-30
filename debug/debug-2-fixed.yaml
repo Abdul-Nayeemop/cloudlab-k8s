@@ -1,0 +1,33 @@
+# Debug lab 2: an app that starts and then crashes
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: debug-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      containers:
+        - name: worker
+          image: busybox:1.36
+          env:
+            - name: DATABASE_URL
+              value: "postgres://db:5432/cloudlab"
+          command: ["sh", "-c"]
+          args:
+            - |
+              echo "Starting worker..."
+              echo "Reading config from DATABASE_URL"
+              if [ -z "$DATABASE_URL" ]; then
+                echo "ERROR: DATABASE_URL is not set. Exiting."
+                exit 1
+              fi
+              echo "Connected. Working..."
+              sleep 3600
