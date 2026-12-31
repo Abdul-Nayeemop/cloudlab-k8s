@@ -62,6 +62,9 @@ Windows port 80 was already in use on my PC, so `kind-config.yaml` publishes the
 | `04-ingress.yaml` | Ingress `api` (`ingressClassName: traefik`): path `/` (Prefix) → Service `api` port 8080 |
 | `05-hpa.yaml` | HorizontalPodAutoscaler `api` (`autoscaling/v2`): min 2, max 5 replicas, target 50% average CPU utilization |
 | `metrics-server-kind-patch.json` | Adds `--kubelet-insecure-tls` to metrics-server (kind's kubelet certificates are self-signed) |
+| `06-rbac.yaml` | ServiceAccount `viewer`, Role `pod-reader` (read-only: pods, pod logs, Services, Deployments; **no Secrets**), RoleBinding `viewer-pod-reader` |
+| `07-rbac-test-pod.yaml` | Test pod (`curlimages/curl`) that runs as ServiceAccount `viewer` and calls the Kubernetes API with its mounted token |
+| `08-statefulset.yaml` | StatefulSet practice in namespace `cloudlab-sts`: headless Service `pg` + StatefulSet `pg` (Postgres 17) with `volumeClaimTemplates` |
 | `debug/` | Four broken manifests used for troubleshooting practice (see *Debugging labs*) |
 | `helm/cloudlab/` | Helm chart for the whole app (see *Helm chart*) |
 | `kind-config.yaml` | kind cluster with `extraPortMappings`: node port 80 → Windows 8081, 443 → 8443 |
@@ -207,6 +210,39 @@ curl.exe http://dev.localhost:8081/api/visits
 | Rollback | `helm rollback dev 1` → revision 3 ("Rollback to 1"): back to 1 pod with `Development`, the same pod-template hash as the first install. Postgres was not touched |
 | Uninstall | `helm uninstall dev` removed everything the chart created (including the PVC); the manually created Secret stayed until the namespace was deleted |
 
+## RBAC (`06-rbac.yaml`, `07-rbac-test-pod.yaml`)
+
+A read-only identity for the `cloudlab` namespace: ServiceAccount `viewer` (who) + Role `pod-reader` (what: `get`, `list`, `watch` on pods, `pods/log`, Services and Deployments) + RoleBinding (connects them). Secrets are deliberately left out.
+
+```powershell
+kubectl apply -f 06-rbac.yaml
+$v = "system:serviceaccount:cloudlab:viewer"
+kubectl auth can-i list pods   -n cloudlab    --as $v   # yes
+kubectl auth can-i delete pods -n cloudlab    --as $v   # no
+kubectl auth can-i get secrets -n cloudlab    --as $v   # no
+kubectl auth can-i list pods   -n kube-system --as $v   # no (a Role only covers its namespace)
+```
+
+| Test | Result |
+|---|---|
+| `kubectl get pods` / `logs` as `viewer` | Worked |
+| `kubectl get secrets` / `delete pod` as `viewer` | `Error from server (Forbidden): ... cannot list resource "secrets"` / `cannot delete resource "pods"`; nothing was deleted |
+| Pod running as `viewer` (`serviceAccountName: viewer`) | Kubernetes mounted a short-lived token (about 1 h, rotated automatically) at `/var/run/secrets/kubernetes.io/serviceaccount/`. `curl --oauth2-bearer` to `https://kubernetes.default.svc` returned a `PodList` for pods and **HTTP 403 Forbidden** for secrets |
+
+No token is stored in any file: the pod spec only names the ServiceAccount.
+
+## StatefulSet (`08-statefulset.yaml`)
+
+Postgres as a StatefulSet in a separate namespace (`cloudlab-sts`), so the main app's data was not touched.
+
+| Test | Result |
+|---|---|
+| Create | Pod `pg-0` (fixed name, no random hash) and PVC `data-pg-0` created from `volumeClaimTemplates` |
+| Delete `pg-0` after inserting a row | Came back as **`pg-0`** in about 7 s, re-attached **`data-pg-0`**; `SELECT` still returned the row |
+| Scale to 2 | `pg-1` started only after `pg-0` was ready, with its own new PVC `data-pg-1`. The table did **not** exist on `pg-1`: a StatefulSet gives each pod its own disk but does not replicate data |
+| Headless Service | `pg_isready -h pg-0.pg` from `pg-1` → accepting connections (per-pod DNS names) |
+| Scale to 1 | `pg-1` (highest number) removed first; PVC `data-pg-1` **kept** |
+
 ## What I learned
 
 - **Kubernetes vs ECS:** Deployment ≈ ECS service, pod template ≈ task definition, ReplicaSet ≈ task definition revision, Service ≈ ALB target group, readiness probe ≈ ALB health check, `rollout undo` ≈ redeploying the previous revision.
@@ -221,11 +257,12 @@ curl.exe http://dev.localhost:8081/api/visits
 - **Probe timeouts:** the default `timeoutSeconds: 1` is too short for an app under load; a liveness timeout causes needless restarts, so give liveness more slack than readiness.
 - **Debugging order:** status → Events (`describe`) → logs → endpoints. Most failures are named in the Events or the logs.
 - **Helm vs copied folders vs `kubectl apply`:** a chart keeps one copy of the templates and only the differences per environment; Helm also records every release revision, and `helm rollback` restores all objects of the release together, while `kubectl rollout undo` covers only one Deployment.
+- **RBAC:** permissions are allow-only (nothing is allowed unless a Role grants it), like IAM's implicit deny. A Role/RoleBinding is per namespace; ClusterRole/ClusterRoleBinding cover the whole cluster. On EKS, people get access through EKS access entries (IAM → Kubernetes), and pods get AWS permissions through EKS Pod Identity or IRSA (ServiceAccount → IAM role), so no access keys are needed.
+- **StatefulSet vs Deployment:** a StatefulSet gives each pod a fixed name, its own PVC and its own DNS name, and starts/stops pods in order. It does not replicate the data itself; real Postgres replication needs Postgres configuration or an operator, which is why I would use Amazon RDS in production.
 - **Namespaces vs clusters:** namespaces separate objects inside one cluster but share its nodes; production usually gets its own cluster.
 - **Stateful workloads:** for practice Postgres runs as a pod with a PVC; in production I would keep the database in Amazon RDS and run only the stateless API in Kubernetes.
 
 ## Next steps
 
-- RBAC (ServiceAccounts, Roles, RoleBindings) and a StatefulSet for Postgres
 - Deploy the Helm chart to Amazon EKS (with the AWS Load Balancer Controller)
 - TLS on the Ingress (cert-manager) and the Gateway API
