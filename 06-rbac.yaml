@@ -1,0 +1,37 @@
+# RBAC practice: a read-only identity for the cloudlab namespace.
+# 1) ServiceAccount = the identity (who)
+# 2) Role           = the permissions (what), only inside this namespace
+# 3) RoleBinding    = connects the identity to the permissions
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: viewer
+  namespace: cloudlab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pod-reader
+  namespace: cloudlab
+rules:
+  - apiGroups: [""]               # "" = core API group (pods, services, configmaps, secrets...)
+    resources: ["pods", "pods/log", "services"]
+    verbs: ["get", "list", "watch"] # read only: no create, update, delete
+  - apiGroups: ["apps"]             # Deployments live in the "apps" group
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+  # Secrets are NOT listed, so the viewer cannot read the DB password.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: viewer-pod-reader
+  namespace: cloudlab
+subjects:
+  - kind: ServiceAccount
+    name: viewer
+    namespace: cloudlab
+roleRef:
+  kind: Role
+  name: pod-reader
+  apiGroup: rbac.authorization.k8s.io

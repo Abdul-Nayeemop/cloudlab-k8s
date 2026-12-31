@@ -1,0 +1,17 @@
+# Test pod that runs as the "viewer" ServiceAccount.
+# Kubernetes mounts the account's token at
+# /var/run/secrets/kubernetes.io/serviceaccount/ (token, ca.crt, namespace).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rbac-test
+  namespace: cloudlab
+spec:
+  serviceAccountName: viewer
+  containers:
+    - name: curl
+      image: curlimages/curl:8.11.1
+      command: ["sleep", "3600"]   # keep the pod running so we can exec into it
+      resources:
+        requests: { cpu: 10m, memory: 16Mi }
+        limits:   { cpu: 100m, memory: 64Mi }
