@@ -1,0 +1,10 @@
+# Settings for a small "dev" copy of the app
+api:
+  replicaCount: 1
+  environment: Development
+db:
+  storage: 512Mi
+ingress:
+  host: dev.localhost            # http://dev.localhost:8081
+hpa:
+  enabled: false

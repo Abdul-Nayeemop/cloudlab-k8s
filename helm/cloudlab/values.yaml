@@ -1,0 +1,37 @@
+# Default settings for the cloudlab chart.
+# Override them with -f values-<env>.yaml or --set key=value.
+
+api:
+  image:
+    repository: cloudlabapi
+    tag: nonroot
+    pullPolicy: IfNotPresent
+  replicaCount: 2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  environment: Production        # ASPNETCORE_ENVIRONMENT
+
+db:
+  image: postgres:17
+  name: cloudlab
+  user: postgres
+  storage: 1Gi
+  # The password is NOT stored in the chart. Create this Secret first with kubectl.
+  existingSecret: postgres-secret
+  secretKey: POSTGRES_PASSWORD
+
+ingress:
+  enabled: true
+  className: traefik
+  host: ""                       # empty = any host
+
+hpa:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPU: 50
