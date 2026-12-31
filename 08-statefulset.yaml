@@ -1,0 +1,72 @@
+# StatefulSet practice: Postgres with a stable name, its own disk and its own DNS name.
+# Runs in a separate namespace so the main app's data is not touched.
+#
+# Before applying, create the Secret (hidden input):
+#   kubectl create namespace cloudlab-sts
+#   kubectl create secret generic postgres-secret -n cloudlab-sts --from-literal=POSTGRES_PASSWORD=...
+---
+# Headless Service (clusterIP: None): no load-balanced IP. Instead, DNS gives
+# every pod its own name: pg-0.pg.cloudlab-sts.svc.cluster.local
+apiVersion: v1
+kind: Service
+metadata:
+  name: pg
+  namespace: cloudlab-sts
+spec:
+  clusterIP: None
+  selector:
+    app: pg
+  ports:
+    - name: postgres
+      port: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: pg
+  namespace: cloudlab-sts
+spec:
+  serviceName: pg            # the headless Service above, used for the per-pod DNS names
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pg
+  template:
+    metadata:
+      labels:
+        app: pg
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: postgres-secret, key: POSTGRES_PASSWORD }
+            - name: POSTGRES_DB
+              value: lab
+            - name: PGDATA                        # subfolder, so Postgres starts with an empty folder
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "postgres"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits:   { cpu: 500m, memory: 256Mi }
+  # One PVC is created PER POD from this template: data-pg-0, data-pg-1, ...
+  # Each pod always gets its own PVC back, even after being deleted.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 512Mi
